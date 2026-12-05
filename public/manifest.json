@@ -1,0 +1,14 @@
+{
+  "name": "RecallMap",
+  "short_name": "RecallMap",
+  "description": "Know what you will forget before you forget it.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#1a1245",
+  "theme_color": "#8b5cf6",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

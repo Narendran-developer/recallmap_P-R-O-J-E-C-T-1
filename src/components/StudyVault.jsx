@@ -1,19 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  FolderOpen, Plus, Pencil, Trash2, Check, X, Upload, FileText, Eye, EyeOff,
+  FolderOpen, Plus, Pencil, Trash2, Check, X, Upload, FileText, Eye, EyeOff, Sparkles,
 } from "lucide-react";
 import {
-  getSubjects,
-  addSubject,
-  renameSubject,
-  deleteSubject,
-  countFilesBySubject,
-  getFilesBySubject,
-  addFile,
-  renameFile,
-  deleteFile,
+  getSubjects, addSubject, renameSubject, deleteSubject, countFilesBySubject,
+  getFilesBySubject, addFile, renameFile, deleteFile,
 } from "../utils/vaultDB";
 import { extractText, isSupported, formatSize } from "../utils/extractText";
+import { generateSummary, generateQuestions, generateQuiz } from "../utils/studyTools";
 
 function StudyVault() {
   const [subjects, setSubjects] = useState([]);
@@ -30,14 +24,15 @@ function StudyVault() {
   const [viewingId, setViewingId] = useState(null);
   const fileInputRef = useRef(null);
 
+  // Study tools: { fileId, mode, summary, questions, quiz }
+  const [tools, setTools] = useState(null);
+  const [toolMsg, setToolMsg] = useState("");
+
   async function loadSubjects() {
     try {
       const list = await getSubjects();
       const withCounts = await Promise.all(
-        list.map(async (s) => ({
-          ...s,
-          fileCount: await countFilesBySubject(s.id),
-        }))
+        list.map(async (s) => ({ ...s, fileCount: await countFilesBySubject(s.id) }))
       );
       setSubjects(withCounts);
       setError("");
@@ -50,10 +45,7 @@ function StudyVault() {
   }
 
   async function loadFiles(subjectId) {
-    if (!subjectId) {
-      setFiles([]);
-      return;
-    }
+    if (!subjectId) { setFiles([]); return; }
     try {
       setFiles(await getFilesBySubject(subjectId));
     } catch (err) {
@@ -62,13 +54,13 @@ function StudyVault() {
     }
   }
 
-  useEffect(() => {
-    loadSubjects();
-  }, []);
+  useEffect(() => { loadSubjects(); }, []);
 
   useEffect(() => {
     setViewingId(null);
     setUploadMsg("");
+    setTools(null);
+    setToolMsg("");
     loadFiles(selectedId);
   }, [selectedId]);
 
@@ -76,10 +68,7 @@ function StudyVault() {
     event.preventDefault();
     const name = newName.trim();
     if (!name) return;
-    const exists = subjects.some(
-      (s) => s.name.toLowerCase() === name.toLowerCase()
-    );
-    if (exists) {
+    if (subjects.some((s) => s.name.toLowerCase() === name.toLowerCase())) {
       setError("You already have a subject with that name.");
       return;
     }
@@ -89,10 +78,7 @@ function StudyVault() {
     setSelectedId(created.id);
   }
 
-  function startRename(subject) {
-    setRenamingId(subject.id);
-    setRenameValue(subject.name);
-  }
+  function startRename(subject) { setRenamingId(subject.id); setRenameValue(subject.name); }
 
   async function saveRename(id) {
     const name = renameValue.trim();
@@ -104,10 +90,9 @@ function StudyVault() {
   }
 
   async function handleDelete(subject) {
-    const message =
-      subject.fileCount > 0
-        ? `Delete "${subject.name}" and its ${subject.fileCount} uploaded file(s)?`
-        : `Delete "${subject.name}"?`;
+    const message = subject.fileCount > 0
+      ? `Delete "${subject.name}" and its ${subject.fileCount} uploaded file(s)?`
+      : `Delete "${subject.name}"?`;
     if (!window.confirm(message)) return;
     await deleteSubject(subject.id);
     if (selectedId === subject.id) setSelectedId(null);
@@ -132,18 +117,9 @@ function StudyVault() {
       try {
         setUploadMsg(`Reading ${file.name}...`);
         const text = await extractText(file);
-        await addFile({
-          subjectId: selectedId,
-          name: file.name,
-          type: file.type,
-          size: file.size,
-          blob: file,
-          text,
-        });
+        await addFile({ subjectId: selectedId, name: file.name, type: file.type, size: file.size, blob: file, text });
         added++;
-        if (!text) {
-          problems.push(`${file.name}: saved, but no readable text was found (it may be a scanned PDF).`);
-        }
+        if (!text) problems.push(`${file.name}: saved, but no readable text was found (it may be a scanned PDF).`);
       } catch (err) {
         console.error(err);
         problems.push(`${file.name}: could not be read.`);
@@ -168,8 +144,63 @@ function StudyVault() {
     if (!window.confirm(`Delete "${file.name}"?`)) return;
     await deleteFile(file.id);
     if (viewingId === file.id) setViewingId(null);
+    if (tools?.fileId === file.id) setTools(null);
     await loadFiles(selectedId);
     await loadSubjects();
+  }
+
+  /* ---------- Study tools ---------- */
+
+  function runTool(file, mode) {
+    setToolMsg("");
+    if (!file.text || file.text.length < 200) {
+      setTools(null);
+      setToolMsg(`"${file.name}" has too little readable text to generate from.`);
+      return;
+    }
+    let result = {};
+    if (mode === "summary") result = { summary: generateSummary(file.text, 5) };
+    if (mode === "questions") result = { questions: generateQuestions(file.text, 8) };
+    if (mode === "quiz") result = { quiz: generateQuiz(file.text, 5), answers: {} };
+
+    const empty =
+      (mode === "summary" && result.summary.length === 0) ||
+      (mode === "questions" && result.questions.length === 0) ||
+      (mode === "quiz" && result.quiz.length === 0);
+    if (empty) {
+      setTools(null);
+      setToolMsg("Could not find enough full sentences in this file. Try notes written in sentences.");
+      return;
+    }
+    setTools({ fileId: file.id, mode, ...result });
+  }
+
+  function editQuestion(id, field, value) {
+    setTools((t) => ({ ...t, questions: t.questions.map((q) => (q.id === id ? { ...q, [field]: value } : q)) }));
+  }
+
+  function removeQuestion(id) {
+    setTools((t) => ({ ...t, questions: t.questions.filter((q) => q.id !== id) }));
+  }
+
+  function chooseOption(quizId, option) {
+    setTools((t) => ({ ...t, answers: { ...t.answers, [quizId]: option } }));
+  }
+
+  // Reads and writes the same localStorage key that App.jsx uses for flashcards.
+  function addCardsToApp(items) {
+    const subjectName = selected ? selected.name : "General";
+    const existing = JSON.parse(localStorage.getItem("recallmap-cards") || "[]");
+    const newCards = items.map((item, i) => ({
+      id: Date.now() + i,
+      question: item.question,
+      answer: item.answer,
+      subject: subjectName,
+      reviews: 0,
+      nextReview: new Date().toLocaleDateString(),
+    }));
+    localStorage.setItem("recallmap-cards", JSON.stringify([...existing, ...newCards]));
+    setToolMsg(`${newCards.length} flashcard(s) added to "${subjectName}". Reload the page or open My Flashcards to see them.`);
   }
 
   const selected = subjects.find((s) => s.id === selectedId);
@@ -182,49 +213,32 @@ function StudyVault() {
       <form className="panel vault-add-form" onSubmit={handleAdd}>
         <input
           value={newName}
-          onChange={(e) => {
-            setNewName(e.target.value);
-            setError("");
-          }}
+          onChange={(e) => { setNewName(e.target.value); setError(""); }}
           placeholder="New subject, e.g. Computer Science"
           required
         />
-        <button className="main-button" type="submit">
-          <Plus size={16} /> Add subject
-        </button>
+        <button className="main-button" type="submit"><Plus size={16} /> Add subject</button>
       </form>
 
       {error && <p className="vault-error">{error}</p>}
       {loading && <p>Loading your vault...</p>}
 
       {!loading && subjects.length === 0 && (
-        <div className="panel">
-          <p>Your vault is empty. Add your first subject above to get started!</p>
-        </div>
+        <div className="panel"><p>Your vault is empty. Add your first subject above to get started!</p></div>
       )}
 
       {selected && (
         <div className="panel vault-detail">
           <div className="vault-detail-head">
             <h3>📂 {selected.name}</h3>
-            <button
-              className="main-button vault-upload-btn"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={uploading}
-            >
+            <button className="main-button vault-upload-btn" onClick={() => fileInputRef.current?.click()} disabled={uploading}>
               <Upload size={16} /> {uploading ? "Processing..." : "Add files"}
             </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".pdf,.docx,.txt"
-              multiple
-              hidden
-              onChange={handleUpload}
-            />
+            <input ref={fileInputRef} type="file" accept=".pdf,.docx,.txt" multiple hidden onChange={handleUpload} />
           </div>
           <p className="vault-hint">Supported: PDF, DOCX and TXT notes.</p>
           {uploadMsg && <p className="vault-success">{uploadMsg}</p>}
+          {toolMsg && <p className="vault-success">{toolMsg}</p>}
 
           {files.length === 0 && !uploading && (
             <div className="vault-empty-files">
@@ -244,24 +258,90 @@ function StudyVault() {
                   </span>
                 </div>
                 <div className="vault-file-actions">
-                  <button
-                    title={viewingId === file.id ? "Hide text" : "View text"}
-                    onClick={() => setViewingId(viewingId === file.id ? null : file.id)}
-                  >
+                  <button title={viewingId === file.id ? "Hide text" : "View text"} onClick={() => setViewingId(viewingId === file.id ? null : file.id)}>
                     {viewingId === file.id ? <EyeOff size={16} /> : <Eye size={16} />}
                   </button>
-                  <button title="Rename" onClick={() => handleRenameFile(file)}>
-                    <Pencil size={16} />
-                  </button>
-                  <button title="Delete" onClick={() => handleDeleteFile(file)}>
-                    <Trash2 size={16} />
-                  </button>
+                  <button title="Rename" onClick={() => handleRenameFile(file)}><Pencil size={16} /></button>
+                  <button title="Delete" onClick={() => handleDeleteFile(file)}><Trash2 size={16} /></button>
                 </div>
               </div>
+
+              <div className="tool-buttons">
+                <button className={tools?.fileId === file.id && tools.mode === "summary" ? "on" : ""} onClick={() => runTool(file, "summary")}>
+                  <Sparkles size={14} /> Summary
+                </button>
+                <button className={tools?.fileId === file.id && tools.mode === "questions" ? "on" : ""} onClick={() => runTool(file, "questions")}>
+                  <Sparkles size={14} /> Questions
+                </button>
+                <button className={tools?.fileId === file.id && tools.mode === "quiz" ? "on" : ""} onClick={() => runTool(file, "quiz")}>
+                  <Sparkles size={14} /> Quiz
+                </button>
+              </div>
+
               {viewingId === file.id && (
-                <pre className="vault-text">
-                  {file.text || "No readable text was found in this file."}
-                </pre>
+                <pre className="vault-text">{file.text || "No readable text was found in this file."}</pre>
+              )}
+
+              {tools?.fileId === file.id && tools.mode === "summary" && (
+                <div className="tool-result">
+                  <h4>Summary</h4>
+                  <ul>{tools.summary.map((s, i) => <li key={i}>{s}</li>)}</ul>
+                </div>
+              )}
+
+              {tools?.fileId === file.id && tools.mode === "questions" && (
+                <div className="tool-result">
+                  <h4>Important questions ({tools.questions.length})</h4>
+                  {tools.questions.map((q) => (
+                    <div className="q-edit" key={q.id}>
+                      <label>Question</label>
+                      <textarea value={q.question} onChange={(e) => editQuestion(q.id, "question", e.target.value)} />
+                      <label>Answer</label>
+                      <textarea value={q.answer} onChange={(e) => editQuestion(q.id, "answer", e.target.value)} />
+                      <div className="q-actions">
+                        <button onClick={() => addCardsToApp([q])}>Make flashcard</button>
+                        <button onClick={() => removeQuestion(q.id)}>Remove</button>
+                      </div>
+                    </div>
+                  ))}
+                  {tools.questions.length > 0 && (
+                    <button className="main-button" onClick={() => addCardsToApp(tools.questions)}>
+                      Convert all to flashcards
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {tools?.fileId === file.id && tools.mode === "quiz" && (
+                <div className="tool-result">
+                  <h4>Quiz ({tools.quiz.length})</h4>
+                  {tools.quiz.map((q, n) => {
+                    const picked = tools.answers[q.id];
+                    return (
+                      <div className="quiz-q" key={q.id}>
+                        <p><strong>{n + 1}.</strong> {q.question}</p>
+                        <div className="quiz-options">
+                          {q.options.map((opt) => {
+                            let cls = "";
+                            if (picked) {
+                              if (opt === q.correct) cls = "right";
+                              else if (opt === picked) cls = "wrong";
+                            }
+                            return (
+                              <button key={opt} className={cls} disabled={!!picked} onClick={() => chooseOption(q.id, opt)}>
+                                {opt}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {picked && <p className="quiz-explain">{picked === q.correct ? "Correct! " : "Not quite. "}{q.explanation}</p>}
+                      </div>
+                    );
+                  })}
+                  <button className="main-button" onClick={() => addCardsToApp(tools.quiz.map((q) => ({ question: q.question, answer: q.explanation })))}>
+                    Convert quiz to flashcards
+                  </button>
+                </div>
               )}
             </div>
           ))}
@@ -275,9 +355,7 @@ function StudyVault() {
             className={`vault-card ${selectedId === subject.id ? "selected" : ""}`}
             onClick={() => renamingId !== subject.id && setSelectedId(subject.id)}
           >
-            <div className="vault-card-icon">
-              <FolderOpen size={22} />
-            </div>
+            <div className="vault-card-icon"><FolderOpen size={22} /></div>
 
             {renamingId === subject.id ? (
               <div className="vault-rename" onClick={(e) => e.stopPropagation()}>
@@ -290,29 +368,16 @@ function StudyVault() {
                   }}
                   autoFocus
                 />
-                <button title="Save" onClick={() => saveRename(subject.id)}>
-                  <Check size={16} />
-                </button>
-                <button title="Cancel" onClick={() => setRenamingId(null)}>
-                  <X size={16} />
-                </button>
+                <button title="Save" onClick={() => saveRename(subject.id)}><Check size={16} /></button>
+                <button title="Cancel" onClick={() => setRenamingId(null)}><X size={16} /></button>
               </div>
             ) : (
               <>
                 <h3>{subject.name}</h3>
-                <span className="vault-count">
-                  {subject.fileCount} {subject.fileCount === 1 ? "file" : "files"}
-                </span>
-                <div
-                  className="vault-card-actions"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <button title="Rename" onClick={() => startRename(subject)}>
-                    <Pencil size={16} />
-                  </button>
-                  <button title="Delete" onClick={() => handleDelete(subject)}>
-                    <Trash2 size={16} />
-                  </button>
+                <span className="vault-count">{subject.fileCount} {subject.fileCount === 1 ? "file" : "files"}</span>
+                <div className="vault-card-actions" onClick={(e) => e.stopPropagation()}>
+                  <button title="Rename" onClick={() => startRename(subject)}><Pencil size={16} /></button>
+                  <button title="Delete" onClick={() => handleDelete(subject)}><Trash2 size={16} /></button>
                 </div>
               </>
             )}
